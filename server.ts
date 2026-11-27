@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -10,8 +11,55 @@ import { GoogleGenAI, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function resolvePreferredPort(): number {
+  const portArgIndex = process.argv.indexOf('--port');
+  if (portArgIndex !== -1 && process.argv[portArgIndex + 1]) {
+    const parsed = Number(process.argv[portArgIndex + 1]);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  if (process.env.WARCORE_PORT) {
+    const parsed = Number(process.env.WARCORE_PORT);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  if (process.env.NGINX_PORT) {
+    return Number(process.env.DEFAULT_APP_PORT || 3000);
+  }
+  return Number(process.env.PORT || 3000);
+}
+
+function isPortAvailable(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once('error', () => resolve(false));
+    tester.listen(port, '0.0.0.0', () => {
+      tester.close(() => resolve(true));
+    });
+  });
+}
+
+async function findAvailablePort(preferredPort: number): Promise<number> {
+  if (await isPortAvailable(preferredPort)) {
+    return preferredPort;
+  }
+  const fallbacks = [3001, 3002, 3003, 3005, 4000, 5000, 5173, 8081, 8888, 9000];
+  for (const candidate of fallbacks) {
+    if (candidate !== preferredPort && (await isPortAvailable(candidate))) {
+      return candidate;
+    }
+  }
+  // OS ephemeral fallback
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '0.0.0.0', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : preferredPort;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -64,6 +112,14 @@ function assertSafeOutboundUrl(rawUrl: string): URL {
 }
 
 async function startServer() {
+  const preferredPort = resolvePreferredPort();
+  const boundPort = await findAvailablePort(preferredPort);
+  if (boundPort !== preferredPort) {
+    console.warn(
+      `[WarCore] Puerto ${preferredPort} ocupado; cambiando automáticamente al puerto disponible ${boundPort}.`
+    );
+  }
+
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
@@ -72,6 +128,7 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'warcore-ai-web',
+      port: boundPort,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       timestamp: Date.now(),
     });
@@ -602,8 +659,8 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`WarCore AI Web Server listening on http://0.0.0.0:${PORT}`);
+  app.listen(boundPort, '0.0.0.0', () => {
+    console.log(`WarCore AI Web Server listening on http://0.0.0.0:${boundPort}`);
   });
 }
 

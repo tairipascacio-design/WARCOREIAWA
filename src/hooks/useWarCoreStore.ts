@@ -24,7 +24,6 @@ import { LocalBpeTokenizer } from '../lib/bpeTokenizer';
 import {
   assertKnowledgeTriple,
   evaluateAndRepairCoherence,
-  runCognitivePipeline,
   runFoundryBenchmarkSuite,
 } from '../lib/cognitivePipeline';
 import {
@@ -40,9 +39,15 @@ import {
   FOUNDATIONAL_PROVENANCE,
 } from '../lib/foundationalCorpus';
 import {
-  loadPersistedStore,
-  savePersistedStore,
-  type PersistedWarCoreData,
+  apiUrl,
+  fetchWarCoreArtifacts,
+  fetchWarCoreHealth,
+  inferWarCoreCloud,
+  publishWarCoreArtifact,
+} from '../lib/apiClient';
+import {
+  createInitialStore,
+  type WarCoreRuntimeStore,
 } from '../lib/storage';
 import { LocalTransformerLM } from '../lib/transformerLM';
 import {
@@ -73,7 +78,7 @@ const EMPTY_DRAFT: AgentDraftForm = {
 };
 
 export function useWarCoreStore() {
-  const [store, setStore] = useState<PersistedWarCoreData>(() => loadPersistedStore());
+  const [store, setStore] = useState<WarCoreRuntimeStore>(() => createInitialStore());
   const [currentTab, setCurrentTab] = useState<WarCoreTab>('command');
   const [chatStreamState, setChatStreamState] = useState<ChatStreamState>({ status: 'idle' });
   const [agentGenState, setAgentGenState] = useState<{
@@ -163,13 +168,72 @@ export function useWarCoreStore() {
   const storeRef = useRef(store);
   storeRef.current = store;
 
-  // Persist on changes
-  useEffect(() => {
-    savePersistedStore(store);
-  }, [store]);
+  const [cloudApiHealth, setCloudApiHealth] = useState<FoundryServiceHealth>({
+    isOnline: true,
+    runtimeLabel: 'WarCore Cloud API (/api/warcore)',
+    hardwareAcceleration: 'Google Cloud Run · Express + Gemini',
+    cpuCount: 4,
+    ramEstimateGb: 8,
+    trainingRunning: false,
+    deployedModel: 'warcore-local-v1',
+    errorDetail: null,
+  });
 
   const notify = useCallback((msg: string) => {
     setSnackbarMessage(msg);
+  }, []);
+
+  const refreshCloudArtifacts = useCallback(async () => {
+    try {
+      const data = await fetchWarCoreArtifacts();
+      setStore((prev) => ({
+        ...prev,
+        exportedArtifacts: data.artifacts,
+      }));
+    } catch {
+      // Keep current in-memory list if API is transiently unreachable
+    }
+  }, []);
+
+  // Hydrate Cloud API health & artifacts on mount (zero local storage)
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [health, artRes] = await Promise.all([
+          fetchWarCoreHealth(),
+          fetchWarCoreArtifacts(),
+        ]);
+        if (!active) return;
+        setCloudApiHealth({
+          isOnline: health.status === 'ok',
+          runtimeLabel: `WarCore Cloud API (${health.model})`,
+          hardwareAcceleration: health.geminiConfigured
+            ? 'Google Cloud Run · Gemini API Activa'
+            : 'Google Cloud Run · Núcleo WarCore',
+          cpuCount: 4,
+          ramEstimateGb: 8,
+          trainingRunning: false,
+          deployedModel: health.model,
+          errorDetail: null,
+        });
+        setStore((prev) => ({
+          ...prev,
+          deployedCloudModelId: health.model || prev.deployedCloudModelId,
+          exportedArtifacts: artRes.artifacts,
+        }));
+      } catch (err: unknown) {
+        if (!active) return;
+        setCloudApiHealth((prev) => ({
+          ...prev,
+          isOnline: false,
+          errorDetail: err instanceof Error ? err.message : 'API Cloud sin respuesta.',
+        }));
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const activeAgent = useMemo(() => {
@@ -186,10 +250,10 @@ export function useWarCoreStore() {
       customGeminiModelId: store.settings.customGeminiModelId,
       neuralFoundryUrl: store.settings.neuralFoundryUrl,
       neuralInferenceToken: store.settings.neuralInferenceToken,
-      isLocalFoundryMode: store.settings.neuralFoundryMode === 'LOCAL_WEB',
-      deployedLocalModelId: store.deployedLocalModelId,
+      isCloudApiMode: store.settings.neuralFoundryMode === 'CLOUD_API',
+      deployedCloudModelId: store.deployedCloudModelId,
     });
-  }, [store.endpoints, store.settings, store.deployedLocalModelId]);
+  }, [store.endpoints, store.settings, store.deployedCloudModelId]);
 
   const primaryRoute = useMemo(() => {
     return (
@@ -215,29 +279,22 @@ export function useWarCoreStore() {
     if (store.settings.neuralFoundryMode === 'REMOTE_PYTORCH' && remoteHealth) {
       return remoteHealth;
     }
-    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-    const cores = nav?.hardwareConcurrency ?? 4;
-    const devMem = (nav as unknown as { deviceMemory?: number } | undefined)?.deviceMemory ?? 8;
     return {
-      isOnline: true,
-      runtimeLabel: 'TypeScript Float32 Tensor Engine (Web Runtime)',
-      hardwareAcceleration: 'Web Worker / Main-Thread SIMD Float32Array',
-      cpuCount: cores,
-      ramEstimateGb: devMem,
+      ...cloudApiHealth,
       trainingRunning: trainingMetrics.status === 'RUNNING',
-      deployedModel: store.deployedLocalModelId,
-      errorDetail: null,
+      deployedModel: store.deployedCloudModelId ?? cloudApiHealth.deployedModel,
     };
   }, [
     store.settings.neuralFoundryMode,
     remoteHealth,
+    cloudApiHealth,
     trainingMetrics.status,
-    store.deployedLocalModelId,
+    store.deployedCloudModelId,
   ]);
 
   const buildLocalFoundryContext = useCallback(() => {
     const s = storeRef.current;
-    const depId = s.deployedLocalModelId;
+    const depId = s.deployedCloudModelId;
     const deployedModel = depId
       ? s.foundryModels.find((m) => m.modelId === depId) ?? null
       : null;
@@ -251,12 +308,6 @@ export function useWarCoreStore() {
       useCognitiveArchitecture,
       knowledgeTriples: s.knowledgeTriples,
       memories: s.memories,
-      onRecordMemory: (entry: PersistedWarCoreData['memories'][number]) => {
-        setStore((prev) => ({
-          ...prev,
-          memories: [entry, ...prev.memories.slice(0, 99)],
-        }));
-      },
     };
   }, [useCognitiveArchitecture]);
 
@@ -794,7 +845,7 @@ export function useWarCoreStore() {
     [duelState.routeAId, duelState.routeBId, allRoutes, compiledConstitution, activeAgent, buildLocalFoundryContext, notify]
   );
 
-  // --- Neural Foundry (Local Web Engine + Cognitive Pipeline + Cloud Bridge) ---
+  // --- Neural Foundry (WarCore Cloud API + Artifacts + Cloud Bridge) ---
   const setFoundryMode = useCallback((mode: FoundryExecutionMode) => {
     setStore((prev) => ({
       ...prev,
@@ -827,10 +878,30 @@ export function useWarCoreStore() {
   );
 
   const checkFoundryHealth = useCallback(async () => {
-    if (storeRef.current.settings.neuralFoundryMode === 'LOCAL_WEB') {
-      setFoundryStatusBanner(
-        `Motor Local Web listo · ${localEngineHealth.cpuCount} hilos CPU · Modelo activo: ${storeRef.current.deployedLocalModelId ?? 'Ninguno'}`
-      );
+    if (storeRef.current.settings.neuralFoundryMode === 'CLOUD_API') {
+      try {
+        const health = await fetchWarCoreHealth();
+        setCloudApiHealth({
+          isOnline: health.status === 'ok',
+          runtimeLabel: `WarCore Cloud API (${health.model})`,
+          hardwareAcceleration: health.geminiConfigured
+            ? 'Google Cloud Run · Gemini API Activa'
+            : 'Google Cloud Run · Núcleo WarCore',
+          cpuCount: 4,
+          ramEstimateGb: 8,
+          trainingRunning: trainingMetrics.status === 'RUNNING',
+          deployedModel: health.model,
+          errorDetail: null,
+        });
+        setFoundryStatusBanner(
+          `GET /api/warcore/health -> status: "${health.status}" · model: "${health.model}" · artefactos: ${health.artifactsCount ?? 0}`
+        );
+        await refreshCloudArtifacts();
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error consultando /api/warcore/health.';
+        setCloudApiHealth((prev) => ({ ...prev, isOnline: false, errorDetail: msg }));
+        setFoundryStatusBanner(`WarCore Cloud API offline: ${msg}`);
+      }
       return;
     }
     const url = storeRef.current.settings.neuralFoundryUrl.trim().replace(/\/+$/, '');
@@ -838,7 +909,7 @@ export function useWarCoreStore() {
       setFoundryStatusBanner('Configura la URL del servicio Neural Foundry remoto primero.');
       return;
     }
-    const res = await fetch('/api/integrations/http', {
+    const res = await fetch(apiUrl('/api/integrations/http'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: `${url}/health`, method: 'GET' }),
@@ -853,9 +924,9 @@ export function useWarCoreStore() {
     setRemoteHealth({
       isOnline: data.ok,
       runtimeLabel: data.ok
-        ? `PyTorch Remoto (${String(data.json?.pytorch_version ?? 'FastAPI')})`
+        ? `PyTorch Cloud (${String(data.json?.pytorch_version ?? 'FastAPI')})`
         : 'Servicio Remoto Desconectado',
-      hardwareAcceleration: data.json?.cuda_available ? 'CUDA GPU' : 'CPU Remota',
+      hardwareAcceleration: data.json?.cuda_available ? 'CUDA GPU' : 'Cloud CPU',
       cpuCount: Number(data.json?.cpu_count ?? 0),
       ramEstimateGb: Number(data.json?.ram_total_gb ?? 0),
       trainingRunning: Boolean(data.json?.training_running),
@@ -867,7 +938,7 @@ export function useWarCoreStore() {
         ? `Foundry remoto online (HTTP ${data.status} · ${data.latencyMs} ms)`
         : `Foundry remoto offline: ${data.text}`
     );
-  }, [localEngineHealth.cpuCount]);
+  }, [trainingMetrics.status, refreshCloudArtifacts]);
 
   const loadFoundationalCorpus = useCallback(() => {
     const sha256 = sha256HexSync(FOUNDATIONAL_CORPUS_TEXT);
@@ -972,7 +1043,7 @@ export function useWarCoreStore() {
         return;
       }
       const ckpt = lm.toCheckpoint(0, 0);
-      const info: PersistedWarCoreData['foundryModels'][number] = {
+      const info: WarCoreRuntimeStore['foundryModels'][number] = {
         modelId: cleanId,
         version: spec.version || '1.0.0',
         paramCount,
@@ -1254,56 +1325,70 @@ export function useWarCoreStore() {
   );
 
   const deployFoundryModel = useCallback(
-    (modelId: string) => {
-      const cleanModelId = modelId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-      const m = storeRef.current.foundryModels.find((x) => x.modelId === cleanModelId);
-      if (!m || m.trainedSteps === 0) {
-        notify(`Entrena '${cleanModelId}' antes de desplegarlo.`);
-        return;
+    async (modelId: string) => {
+      const cleanModelId = modelId.trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'warcore-local-v1';
+      try {
+        const res = await publishWarCoreArtifact({
+          modelId: cleanModelId,
+          modelName: cleanModelId,
+          version: '1.0.0',
+          exportFormat: 'safetensors',
+          quantization: 'fp16',
+          activate: true,
+        } as Partial<ExportedArtifactEntity> & { modelId: string; activate?: boolean });
+        setStore((prev) => ({
+          ...prev,
+          deployedCloudModelId: cleanModelId,
+          exportedArtifacts: [
+            res.artifact,
+            ...prev.exportedArtifacts.filter((a) => a.artifactId !== res.artifact.artifactId),
+          ],
+          foundryModels: prev.foundryModels.map((x) =>
+            x.modelId === cleanModelId
+              ? { ...x, status: 'DEPLOYED' }
+              : x.status === 'DEPLOYED'
+                ? { ...x, status: 'TRAINED' }
+                : x
+          ),
+        }));
+        setFoundryStatusBanner(
+          `Modelo '${cleanModelId}' desplegado en POST /api/warcore/artifacts y activo en la nube.`
+        );
+        notify(`Modelo '${cleanModelId}' desplegado en WarCore Cloud API.`);
+      } catch (err: unknown) {
+        notify(err instanceof Error ? err.message : 'Error desplegando modelo en la nube.');
       }
-      setStore((prev) => ({
-        ...prev,
-        deployedLocalModelId: cleanModelId,
-        foundryModels: prev.foundryModels.map((x) =>
-          x.modelId === cleanModelId
-            ? { ...x, status: 'DEPLOYED' }
-            : x.status === 'DEPLOYED'
-              ? { ...x, status: 'TRAINED' }
-              : x
-        ),
-      }));
-      notify(`Modelo '${cleanModelId}' desplegado como ruta WARCORE-NEURAL-CORE.`);
     },
     [notify]
   );
 
   const testFoundryInference = useCallback(
-    (prompt: string) => {
-      const ctx = buildLocalFoundryContext();
-      if (!ctx.deployedModel || !ctx.lm || !ctx.tokenizer) {
-        notify('Despliega un modelo entrenado primero.');
+    async (prompt: string) => {
+      const cleanPrompt = prompt.trim();
+      if (!cleanPrompt) {
+        notify('Escribe un prompt de prueba antes de inferir.');
         return;
       }
-      if (useCognitiveArchitecture) {
-        const res = runCognitivePipeline({
-          systemConstitution: compiledConstitution.fullText,
-          userPrompt: prompt,
-          deployedModel: ctx.deployedModel,
-          lm: ctx.lm,
-          tokenizer: ctx.tokenizer,
-          knowledgeTriples: ctx.knowledgeTriples,
-          memories: ctx.memories,
+      try {
+        const targetModel = storeRef.current.deployedCloudModelId || 'warcore-local-v1';
+        const res = await inferWarCoreCloud({
+          prompt: cleanPrompt,
+          model: targetModel,
+          systemInstruction: compiledConstitution.fullText,
+          temperature: 0.25,
+          maxTokens: 1024,
         });
-        ctx.onRecordMemory?.(res.newMemory);
-        setRecentToolLogs((prev) => [...res.toolRecords, ...prev].slice(0, 12));
-        setLastInferenceOutput(res.finalAnswer);
-      } else {
-        const ids = ctx.tokenizer.encode(`Q: ${prompt.trim()}\nA:`, true, false);
-        const outIds = ctx.lm.generate(ids, { maxNewTokens: 64, temperature: 0.65 });
-        setLastInferenceOutput(ctx.tokenizer.decode(outIds) || '(Secuencia vacía)');
+        setLastInferenceOutput(res.output || res.text);
+        setFoundryStatusBanner(
+          `POST /api/warcore/infer · model=${res.model} · engine=${res.engine} · ${res.latencyMs} ms`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Error en /api/warcore/infer.';
+        setLastInferenceOutput(`ERROR: ${msg}`);
+        notify(msg);
       }
     },
-    [buildLocalFoundryContext, useCognitiveArchitecture, compiledConstitution.fullText, notify]
+    [compiledConstitution.fullText, notify]
   );
 
   const runCognitiveAudit = useCallback(() => {
@@ -1337,76 +1422,71 @@ export function useWarCoreStore() {
     [notify]
   );
 
-  const pruneOrClearMemory = useCallback(
-    (clearAll: boolean) => {
-      setStore((prev) => ({
-        ...prev,
-        memories: clearAll
-          ? []
-          : prev.memories.filter((m) => m.createdAtMs + m.ttlMs > Date.now()),
-      }));
-      notify(clearAll ? 'Memoria cognitiva vaciada.' : 'Memoria expirada purgada.');
-    },
-    [notify]
-  );
-
   const exportFoundryArtifact = useCallback(
-    (modelId: string, format: string, quantization: string) => {
-      const cleanId = modelId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    async (modelId: string, format: string, quantization: string) => {
+      const cleanId = modelId.trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'warcore-local-v1';
       const model = storeRef.current.foundryModels.find((m) => m.modelId === cleanId);
       const ckpt = storeRef.current.checkpointsByModel[cleanId];
       const tok = storeRef.current.tokenizersByModel[cleanId];
-      if (!model || !ckpt) {
-        notify('Selecciona un modelo entrenado para exportar.');
-        return;
-      }
+
       const manifestObj = {
         schema: 'warcore.model_manifest.v1',
-        model_id: model.modelId,
-        version: model.version,
-        architecture: model.spec,
+        model_id: cleanId,
+        version: model?.version ?? '1.0.0',
+        architecture: model?.spec ?? { modelId: cleanId, runtime: 'warcore-cloud-api' },
         export_format: format,
         quantization,
-        trained_steps: model.trainedSteps,
+        trained_steps: model?.trainedSteps ?? 0,
         metrics: {
-          train_loss: model.lastTrainLoss,
-          val_loss: model.lastValLoss,
-          perplexity: model.lastPerplexity,
+          train_loss: model?.lastTrainLoss ?? null,
+          val_loss: model?.lastValLoss ?? null,
+          perplexity: model?.lastPerplexity ?? null,
         },
         tokenizer: tok ?? null,
         exported_at: new Date().toISOString(),
       };
-      const bundle = JSON.stringify({ manifest: manifestObj, checkpoint: ckpt }, null, 2);
+      const bundle = JSON.stringify({ manifest: manifestObj, checkpoint: ckpt ?? null }, null, 2);
       const sha256 = sha256HexSync(bundle);
-      const artifact: ExportedArtifactEntity = {
-        artifactId: `art_${cleanId}_${Date.now()}`,
-        modelId: model.modelId,
-        modelName: model.modelId,
-        version: model.version,
-        architectureType: 'decoder_transformer',
-        exportFormat: format,
-        quantization,
-        sha256,
-        sizeBytes: new TextEncoder().encode(bundle).length,
-        metricsJson: JSON.stringify(manifestObj.metrics),
-        manifestJson: JSON.stringify(manifestObj, null, 2),
-        createdAt: Date.now(),
-      };
+      const sizeBytes = new TextEncoder().encode(bundle).length;
 
-      setStore((prev) => ({
-        ...prev,
-        exportedArtifacts: [artifact, ...prev.exportedArtifacts.slice(0, 19)],
-      }));
+      try {
+        const res = await publishWarCoreArtifact({
+          artifactId: `art_${cleanId}_${Date.now()}`,
+          modelId: cleanId,
+          modelName: cleanId,
+          version: model?.version ?? '1.0.0',
+          architectureType: 'decoder_transformer',
+          exportFormat: format,
+          quantization,
+          sha256,
+          sizeBytes,
+          metricsJson: JSON.stringify(manifestObj.metrics),
+          manifestJson: JSON.stringify(manifestObj, null, 2),
+        });
 
-      // Trigger browser file download
-      const blob = new Blob([bundle], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${model.modelId}_${format}_${quantization}.warcore.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      notify(`Artefacto ${artifact.artifactId} exportado (${(artifact.sizeBytes / 1024).toFixed(1)} KB).`);
+        setStore((prev) => ({
+          ...prev,
+          exportedArtifacts: [
+            res.artifact,
+            ...prev.exportedArtifacts.filter((a) => a.artifactId !== res.artifact.artifactId),
+          ],
+        }));
+
+        // Also offer browser JSON download
+        const blob = new Blob([bundle], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${cleanId}_${format}_${quantization}.warcore.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setCloudBridgeStatus(
+          `Publicado en POST /api/warcore/artifacts (${res.artifact.artifactId} · total: ${res.count}).`
+        );
+        notify(`Artefacto ${res.artifact.artifactId} publicado en la API Cloud.`);
+      } catch (err: unknown) {
+        notify(err instanceof Error ? err.message : 'Error publicando artefacto en /api/warcore/artifacts.');
+      }
     },
     [notify]
   );
@@ -1528,7 +1608,7 @@ export function useWarCoreStore() {
       return;
     }
     setMontanaCloudState({ isBusy: true, isHealthy: null, statusText: 'Verificando salud...' });
-    const res = await fetch('/api/integrations/http', {
+    const res = await fetch(apiUrl('/api/integrations/http'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1549,7 +1629,7 @@ export function useWarCoreStore() {
 
   const sendWebhookEvent = useCallback(
     async (url: string, secret: string, sigHeader: string, payload: unknown) => {
-      const res = await fetch('/api/integrations/webhook', {
+      const res = await fetch(apiUrl('/api/integrations/webhook'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url, secret, signatureHeader: sigHeader, payload }),
@@ -1584,7 +1664,7 @@ export function useWarCoreStore() {
       return;
     }
     setNexusBridgeState((prev) => ({ ...prev, isBusy: true, statusText: 'Sondeando Nexus...' }));
-    const res = await fetch('/api/integrations/http', {
+    const res = await fetch(apiUrl('/api/integrations/http'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1648,7 +1728,7 @@ export function useWarCoreStore() {
         payloadJson: JSON.stringify({
           eventType,
           constitutionSha256: compiledConstitution.sha256Hex,
-          deployedLocalModelId: storeRef.current.deployedLocalModelId,
+          deployedCloudModelId: storeRef.current.deployedCloudModelId,
           timestamp: new Date().toISOString(),
         }),
         signatureHeader: storeRef.current.settings.nexusSignatureHeader || 'X-WarCore-Signature',
@@ -1787,7 +1867,7 @@ export function useWarCoreStore() {
     testFoundryInference,
     runCognitiveAudit,
     assertKnowledge,
-    pruneOrClearMemory,
+    refreshCloudArtifacts,
     exportFoundryArtifact,
     deployArtifactToMcCloud,
     enqueueAndFlushNexusOutbox,

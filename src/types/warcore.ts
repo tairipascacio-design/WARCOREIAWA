@@ -97,14 +97,6 @@ export const CUSTOM_PROVIDER_PRESETS: CustomProviderPreset[] = [
     hint: 'grok-3-mini / grok-2-latest',
   },
   {
-    id: 'ollama',
-    label: 'Ollama (Local)',
-    defaultBaseUrl: 'http://localhost:11434/v1',
-    defaultModel: 'llama3.2',
-    requiresApiKey: false,
-    hint: 'Localhost (http://localhost:11434/v1) o IP LAN',
-  },
-  {
     id: 'nexus',
     label: 'Nexus Sync (Cloud)',
     defaultBaseUrl: 'https://nexus-api.example.com/v1',
@@ -164,8 +156,8 @@ export type EngineRoute =
       modelName: string;
       baseUrl: string;
       inferenceToken: string;
-      isLocalMode: boolean;
-      deployedLocalModelId: string | null;
+      isCloudApiMode: boolean;
+      deployedCloudModelId: string | null;
     };
 
 export interface CustomEndpointEntity {
@@ -242,7 +234,7 @@ export interface WarCoreSettings {
   autoFallbackEnabled: boolean;
   activeAgentId: number;
   customGeminiModelId: string;
-  neuralFoundryMode: 'LOCAL_WEB' | 'REMOTE_PYTORCH';
+  neuralFoundryMode: 'CLOUD_API' | 'REMOTE_PYTORCH';
   neuralFoundryUrl: string;
   neuralInferenceToken: string;
   neuralAdminToken: string;
@@ -384,7 +376,7 @@ export interface DuelArenaState {
 }
 
 // Neural Foundry & Cognitive Architecture Models
-export type FoundryExecutionMode = 'LOCAL_WEB' | 'REMOTE_PYTORCH';
+export type FoundryExecutionMode = 'CLOUD_API' | 'REMOTE_PYTORCH';
 
 export interface NeuralArchitectureSpec {
   modelId: string;

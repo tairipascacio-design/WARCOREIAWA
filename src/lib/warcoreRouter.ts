@@ -13,8 +13,8 @@ import type {
   RouteExecutionMeta,
 } from '../types/warcore';
 import { GEMINI_PRESETS as PRESETS_LIST } from '../types/warcore';
+import { apiUrl, inferWarCoreCloud } from './apiClient';
 import { compileConstitution } from './constitution';
-import { runCognitivePipeline } from './cognitivePipeline';
 import { LocalBpeTokenizer } from './bpeTokenizer';
 import { LocalTransformerLM } from './transformerLM';
 
@@ -23,8 +23,8 @@ export function resolveAllRoutes(params: {
   customGeminiModelId: string;
   neuralFoundryUrl: string;
   neuralInferenceToken: string;
-  isLocalFoundryMode: boolean;
-  deployedLocalModelId: string | null;
+  isCloudApiMode: boolean;
+  deployedCloudModelId: string | null;
 }): EngineRoute[] {
   const geminiRoutes: EngineRoute[] = PRESETS_LIST.map((p) => ({
     kind: 'GEMINI_AI_LOGIC',
@@ -46,16 +46,14 @@ export function resolveAllRoutes(params: {
   const neuralRoute: EngineRoute = {
     kind: 'WARCORE_NEURAL_CORE',
     routeId: 'neural_core:WARCORE-NEURAL-CORE',
-    modelName: 'WARCORE-NEURAL-CORE',
+    modelName: params.deployedCloudModelId || 'warcore-local-v1',
     baseUrl: params.neuralFoundryUrl,
     inferenceToken: params.neuralInferenceToken,
-    isLocalMode: params.isLocalFoundryMode,
-    deployedLocalModelId: params.deployedLocalModelId,
-    displayLabel: params.isLocalFoundryMode
-      ? params.deployedLocalModelId
-        ? `WARCORE-NEURAL-CORE (Local: ${params.deployedLocalModelId})`
-        : 'WARCORE-NEURAL-CORE (Local)'
-      : 'WARCORE-NEURAL-CORE (Remoto)',
+    isCloudApiMode: params.isCloudApiMode,
+    deployedCloudModelId: params.deployedCloudModelId,
+    displayLabel: params.isCloudApiMode
+      ? `WARCORE Cloud API (${params.deployedCloudModelId || 'warcore-local-v1'})`
+      : 'WARCORE-NEURAL-CORE (PyTorch Externo)',
   };
 
   const customRoutes: EngineRoute[] = params.endpoints.map((ep) => ({
@@ -233,7 +231,7 @@ export async function executeRouteWithFallback(params: {
 
     try {
       if (route.kind === 'GEMINI_AI_LOGIC') {
-        const res = await fetch('/api/gemini/stream', {
+        const res = await fetch(apiUrl('/api/gemini/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: params.signal,
@@ -264,7 +262,7 @@ export async function executeRouteWithFallback(params: {
         buffer = streamRes.fullText;
         ttftMs = streamRes.ttftMs || Date.now() - startMs;
       } else if (route.kind === 'CUSTOM_AI') {
-        const res = await fetch('/api/proxy/chat-stream', {
+        const res = await fetch(apiUrl('/api/proxy/chat-stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: params.signal,
@@ -299,48 +297,24 @@ export async function executeRouteWithFallback(params: {
         ttftMs = streamRes.ttftMs || Date.now() - startMs;
       } else {
         // WARCORE_NEURAL_CORE
-        if (route.isLocalMode) {
-          const { deployedModel, lm, tokenizer, useCognitiveArchitecture } = params.localFoundry;
-          if (!deployedModel || !lm || !tokenizer) {
-            throw new Error(
-              'No hay ningún modelo desplegado en el Motor Local de Foundry. Ve a Foundry, entrena tu modelo y pulsa DESPLEGAR.'
-            );
-          }
-          if (useCognitiveArchitecture) {
-            const cog = runCognitivePipeline({
-              systemConstitution: compiled.fullText,
-              userPrompt: params.userPrompt,
-              deployedModel,
-              lm,
-              tokenizer,
-              knowledgeTriples: params.localFoundry.knowledgeTriples,
-              memories: params.localFoundry.memories,
-              maxNewTokens: Math.min(96, maxTokens),
-              temperature,
-            });
-            params.localFoundry.onRecordMemory?.(cog.newMemory);
-            buffer = cog.finalAnswer;
-          } else {
-            const promptIds = tokenizer.encode(`Q: ${params.userPrompt.trim()}\nA:`, true, false);
-            const maxCtx = Math.max(8, lm.contextLength - 8);
-            const trimmed = promptIds.length > maxCtx ? promptIds.slice(promptIds.length - maxCtx) : promptIds;
-            const outIds = lm.generate(trimmed, {
-              maxNewTokens: Math.min(128, Math.max(16, maxTokens)),
-              temperature,
-              topK: 20,
-              topP: 0.9,
-              repetitionPenalty: 1.2,
-            });
-            buffer = tokenizer.decode(outIds).trim() || `[WARCORE-NEURAL-CORE '${deployedModel.modelId}': secuencia EOS temprana]`;
-          }
-          ttftMs = Math.max(1, Date.now() - startMs);
+        if (route.isCloudApiMode) {
+          const inferRes = await inferWarCoreCloud({
+            prompt: params.userPrompt,
+            model: route.deployedCloudModelId || 'warcore-local-v1',
+            systemInstruction: compiled.fullText,
+            temperature,
+            maxTokens,
+            signal: params.signal,
+          });
+          buffer = inferRes.output || inferRes.text;
+          ttftMs = inferRes.latencyMs || Math.max(1, Date.now() - startMs);
           params.onTextChunk?.(buffer, route, ttftMs);
         } else {
           const cleanBase = route.baseUrl.trim().replace(/\/+$/, '');
           if (!cleanBase) {
-            throw new Error('WARCORE-NEURAL-CORE Remoto no tiene URL configurada en Neural Foundry.');
+            throw new Error('WARCORE-NEURAL-CORE PyTorch Externo no tiene URL configurada en Neural Foundry.');
           }
-          const res = await fetch('/api/proxy/chat-stream', {
+          const res = await fetch(apiUrl('/api/proxy/chat-stream'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: params.signal,
@@ -419,7 +393,7 @@ export async function generateAgentFieldsViaRouter(params: {
       ? params.preferredRoute.modelName
       : 'gemini-4-hydrogen';
 
-  const res = await fetch('/api/gemini/generate-agent', {
+  const res = await fetch(apiUrl('/api/gemini/generate-agent'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -440,7 +414,7 @@ export async function generateAgentFieldsViaRouter(params: {
 }
 
 export async function probeGeminiModel(modelName: string): Promise<ProbeResult> {
-  const res = await fetch('/api/gemini/probe', {
+  const res = await fetch(apiUrl('/api/gemini/probe'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ modelName }),
@@ -449,7 +423,7 @@ export async function probeGeminiModel(modelName: string): Promise<ProbeResult> 
 }
 
 export async function probeCustomEndpoint(endpoint: CustomEndpointEntity): Promise<ProbeResult> {
-  const res = await fetch('/api/proxy/probe', {
+  const res = await fetch(apiUrl('/api/proxy/probe'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

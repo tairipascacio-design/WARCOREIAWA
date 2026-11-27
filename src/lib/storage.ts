@@ -16,16 +16,14 @@ import { DEFAULT_CONSTITUTION_CONFIG } from './constitution';
 import type { SerializedTokenizer } from './bpeTokenizer';
 import type { SerializedTransformerCheckpoint } from './transformerLM';
 
-const STORAGE_KEY = 'warcore_ai_web_store_v1';
-
-export interface PersistedWarCoreData {
+export interface WarCoreRuntimeStore {
   settings: WarCoreSettings;
   agents: AgentEntity[];
   endpoints: CustomEndpointEntity[];
   messagesByAgent: Record<number, MissionMessageEntity[]>;
   foundryModels: FoundryModelInfo[];
   foundryDatasets: FoundryDatasetInfo[];
-  deployedLocalModelId: string | null;
+  deployedCloudModelId: string | null;
   tokenizersByModel: Record<string, SerializedTokenizer>;
   checkpointsByModel: Record<string, SerializedTransformerCheckpoint>;
   knowledgeTriples: KnowledgeTriple[];
@@ -43,14 +41,14 @@ export function createDefaultSettings(): WarCoreSettings {
     autoFallbackEnabled: true,
     activeAgentId: 1,
     customGeminiModelId: '',
-    neuralFoundryMode: 'LOCAL_WEB',
+    neuralFoundryMode: 'CLOUD_API',
     neuralFoundryUrl: '',
     neuralInferenceToken: '',
     neuralAdminToken: '',
     n8nWebhookUrl: '',
     n8nWebhookSecret: '',
     nexusInboundSecret: '',
-    nexusAllowedHosts: 'localhost,127.0.0.1,warcore-foundry,n8n',
+    nexusAllowedHosts: 'warcore-foundry,mcloud.ai.studio,n8n',
     warcoreApiUrl: '',
     warcoreApiKey: '',
     warcoreWebhookSecret: '',
@@ -123,7 +121,6 @@ export function createSeededEndpoints(): CustomEndpointEntity[] {
     'openrouter',
     'openai',
     'xai',
-    'ollama',
     'nexus',
     'n8n',
   ];
@@ -145,7 +142,7 @@ export function createSeededEndpoints(): CustomEndpointEntity[] {
   });
 }
 
-export function createInitialStore(): PersistedWarCoreData {
+export function createInitialStore(): WarCoreRuntimeStore {
   return {
     settings: createDefaultSettings(),
     agents: createSeededAgents(),
@@ -153,7 +150,7 @@ export function createInitialStore(): PersistedWarCoreData {
     messagesByAgent: {},
     foundryModels: [],
     foundryDatasets: [],
-    deployedLocalModelId: null,
+    deployedCloudModelId: 'warcore-local-v1',
     tokenizersByModel: {},
     checkpointsByModel: {},
     knowledgeTriples: [
@@ -161,7 +158,7 @@ export function createInitialStore(): PersistedWarCoreData {
         id: 'kg_seed_1',
         subject: 'WarCore AI',
         predicate: 'arquitectura',
-        objectValue: 'Enrutamiento multi-modelo con Constitución unificada SHA-256',
+        objectValue: 'API Full-Stack Express en Google Cloud con Constitución SHA-256',
         status: 'VERIFIED_FACT',
         source: 'Sistema Base',
         confidence: 1.0,
@@ -169,9 +166,9 @@ export function createInitialStore(): PersistedWarCoreData {
       },
       {
         id: 'kg_seed_2',
-        subject: 'Motor Local Foundry',
-        predicate: 'optimizador',
-        objectValue: 'Decoder-Only Transformer + BPE Byte-Level + AdamW',
+        subject: 'WarCore Cloud API',
+        predicate: 'endpoints',
+        objectValue: '/api/warcore/health, /api/warcore/artifacts, /api/warcore/infer',
         status: 'VERIFIED_FACT',
         source: 'Sistema Base',
         confidence: 1.0,
@@ -183,49 +180,4 @@ export function createInitialStore(): PersistedWarCoreData {
     cloudDeployments: [],
     nexusOutbox: [],
   };
-}
-
-export function loadPersistedStore(): PersistedWarCoreData {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialStore();
-    const parsed = JSON.parse(raw) as Partial<PersistedWarCoreData>;
-    const defaults = createInitialStore();
-    return {
-      ...defaults,
-      ...parsed,
-      settings: {
-        ...defaults.settings,
-        ...(parsed.settings || {}),
-        constitution: {
-          ...defaults.settings.constitution,
-          ...(parsed.settings?.constitution || {}),
-        },
-      },
-      agents: parsed.agents && parsed.agents.length > 0 ? parsed.agents : defaults.agents,
-      endpoints:
-        parsed.endpoints && parsed.endpoints.length > 0
-          ? parsed.endpoints
-          : defaults.endpoints,
-    };
-  } catch {
-    return createInitialStore();
-  }
-}
-
-export function savePersistedStore(data: PersistedWarCoreData): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // Handle localStorage quota gracefully by trimming large checkpoints if needed
-    try {
-      const compact: PersistedWarCoreData = {
-        ...data,
-        checkpointsByModel: {},
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
-    } catch {
-      // ignore
-    }
-  }
 }

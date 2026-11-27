@@ -186,15 +186,13 @@ export default function App() {
             health={app.localEngineHealth}
             models={app.store.foundryModels}
             datasets={app.store.foundryDatasets}
-            deployedLocalModelId={app.store.deployedLocalModelId}
+            deployedCloudModelId={app.store.deployedCloudModelId}
             tokenizersByModel={app.store.tokenizersByModel}
             trainingMetrics={app.trainingMetrics}
             lastEvalResult={app.lastEvalResult}
             lastInferenceOutput={app.lastInferenceOutput}
             statusBanner={app.foundryStatusBanner}
             useCognitiveArchitecture={app.useCognitiveArchitecture}
-            knowledgeTriples={app.store.knowledgeTriples}
-            memories={app.store.memories}
             recentToolLogs={app.recentToolLogs}
             lastBenchmarkReport={app.lastBenchmarkReport}
             exportedArtifacts={app.store.exportedArtifacts}
@@ -220,8 +218,7 @@ export default function App() {
             onTestInference={app.testFoundryInference}
             onToggleCognitiveMode={app.setUseCognitiveArchitecture}
             onRunCognitiveAudit={app.runCognitiveAudit}
-            onAssertKnowledge={app.assertKnowledge}
-            onPruneMemory={app.pruneOrClearMemory}
+            onRefreshCloudArtifacts={app.refreshCloudArtifacts}
             onExportArtifact={app.exportFoundryArtifact}
             onDeployToMcCloud={app.deployArtifactToMcCloud}
             onFlushNexusOutbox={() => app.enqueueAndFlushNexusOutbox('foundry_sync')}

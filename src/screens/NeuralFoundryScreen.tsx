@@ -23,8 +23,6 @@ import type {
   FoundryModelInfo,
   FoundryServiceHealth,
   FoundryTrainingMetrics,
-  KnowledgeTriple,
-  MemoryEntry,
   NeuralArchitectureSpec,
   NexusOutboxEntity,
   ToolExecutionRecord,
@@ -37,15 +35,13 @@ interface NeuralFoundryScreenProps {
   health: FoundryServiceHealth;
   models: FoundryModelInfo[];
   datasets: FoundryDatasetInfo[];
-  deployedLocalModelId: string | null;
+  deployedCloudModelId: string | null;
   tokenizersByModel: Record<string, SerializedTokenizer>;
   trainingMetrics: FoundryTrainingMetrics;
   lastEvalResult: FoundryEvalResult | null;
   lastInferenceOutput: string;
   statusBanner: string | null;
   useCognitiveArchitecture: boolean;
-  knowledgeTriples: KnowledgeTriple[];
-  memories: MemoryEntry[];
   recentToolLogs: ToolExecutionRecord[];
   lastBenchmarkReport: EvaluationBenchmarkReport | null;
   exportedArtifacts: ExportedArtifactEntity[];
@@ -89,8 +85,7 @@ interface NeuralFoundryScreenProps {
   onTestInference: (prompt: string) => void;
   onToggleCognitiveMode: (enabled: boolean) => void;
   onRunCognitiveAudit: () => void;
-  onAssertKnowledge: (subject: string, predicate: string, value: string) => void;
-  onPruneMemory: (clearAll: boolean) => void;
+  onRefreshCloudArtifacts: () => void;
   onExportArtifact: (modelId: string, format: string, quantization: string) => void;
   onDeployToMcCloud: (artifact: ExportedArtifactEntity) => void;
   onFlushNexusOutbox: () => void;
@@ -129,9 +124,6 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
   const [authorizedTrain, setAuthorizedTrain] = useState(true);
 
   const [testPrompt, setTestPrompt] = useState('Q: Que es WarCore AI?');
-  const [kgSubject, setKgSubject] = useState('Motor Local Web');
-  const [kgPredicate, setKgPredicate] = useState('estado');
-  const [kgValue, setKgValue] = useState('Operativo con Transformer Float32');
 
   const [exportFormat, setExportFormat] = useState('onnx');
   const [quantization, setQuantization] = useState('int8');
@@ -228,24 +220,24 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-xl font-bold tracking-wide text-[#FFB300]">
-              NEURAL FOUNDRY // MOTOR PROPIO Y COGNICIÓN
+              NEURAL FOUNDRY // MOTOR CLOUD Y ARTEFACTOS
             </h1>
             <p className="text-sm text-[#93A5B8]">
-              Entrena un Transformer Decoder-Only con tokenizador BPE y AdamW en el navegador, o conecta tu servicio PyTorch remoto.
+              Opera la API propia Full-Stack en Google Cloud (/api/warcore/*) sin memoria local, o conecta tu clúster PyTorch externo.
             </p>
           </div>
 
           <div className="flex items-center gap-1 rounded-lg border border-[#2D3846] bg-[#12171D] p-1">
             <button
               type="button"
-              onClick={() => props.onSelectMode('LOCAL_WEB')}
+              onClick={() => props.onSelectMode('CLOUD_API')}
               className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                props.mode === 'LOCAL_WEB'
+                props.mode === 'CLOUD_API'
                   ? 'bg-[#FFB300] text-[#0A0E11]'
                   : 'text-[#93A5B8] hover:text-[#EAF0F6]'
               }`}
             >
-              Local Web Engine
+              WarCore Cloud API
             </button>
             <button
               type="button"
@@ -256,7 +248,7 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
                   : 'text-[#93A5B8] hover:text-[#EAF0F6]'
               }`}
             >
-              PyTorch Remoto
+              PyTorch Cloud Externo
             </button>
           </div>
         </div>
@@ -274,18 +266,16 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
               <div className="flex items-center gap-2">
                 <Cpu className="h-4 w-4 text-[#00E676]" />
                 <h2 className="font-display text-sm font-bold text-[#EAF0F6]">
-                  Estado del Motor de Cómputo
+                  Estado de la API Cloud de WarCore
                 </h2>
               </div>
               <div className="mt-1 flex flex-wrap gap-3 text-xs text-[#93A5B8] font-mono-tabular">
                 <span>Runtime: {props.health.runtimeLabel}</span>
                 <span aria-hidden="true">·</span>
-                <span>CPU Threads: {props.health.cpuCount}</span>
-                <span aria-hidden="true">·</span>
-                <span>RAM Est: {props.health.ramEstimateGb} GB</span>
+                <span>Infra: {props.health.hardwareAcceleration}</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-[#FFB300]">
-                  Desplegado: {props.deployedLocalModelId ?? 'Ninguno'}
+                  Modelo activo: {props.deployedCloudModelId ?? 'warcore-local-v1'}
                 </span>
               </div>
             </div>
@@ -825,7 +815,7 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
                 type="text"
                 value={testPrompt}
                 onChange={(e) => setTestPrompt(e.target.value)}
-                placeholder="Prompt de prueba para inferencia local..."
+                placeholder="Prompt de prueba para /api/warcore/infer..."
                 className="min-w-0 flex-1 rounded border border-[#2D3846] bg-[#0A0E11] px-3 py-1.5 text-xs text-[#EAF0F6]"
               />
               <button
@@ -877,71 +867,30 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
             )}
           </TacticalPanel>
 
-          {/* 05. Knowledge Core & Memory Engine + 06. Cloud Bridge */}
+          {/* 05. Cloud API Registry & Artifacts Bridge (Zero Local Memory) */}
           <div className="space-y-6">
-            <TacticalPanel>
-              <h2 className="font-display text-base font-bold text-[#EAF0F6]">
-                05. KnowledgeCore y Memoria Cognitiva
-              </h2>
-              <div className="mt-2 flex flex-wrap gap-3 text-xs font-mono-tabular text-[#93A5B8]">
-                <span>Triples verificados: {props.knowledgeTriples.length}</span>
-                <span aria-hidden="true">·</span>
-                <span>Episodios en memoria: {props.memories.length}</span>
-              </div>
-
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={kgSubject}
-                  onChange={(e) => setKgSubject(e.target.value)}
-                  placeholder="Sujeto"
-                  className="rounded border border-[#2D3846] bg-[#0A0E11] px-2.5 py-1.5 text-xs text-[#EAF0F6]"
-                />
-                <input
-                  type="text"
-                  value={kgPredicate}
-                  onChange={(e) => setKgPredicate(e.target.value)}
-                  placeholder="Predicado"
-                  className="rounded border border-[#2D3846] bg-[#0A0E11] px-2.5 py-1.5 text-xs text-[#EAF0F6]"
-                />
-                <input
-                  type="text"
-                  value={kgValue}
-                  onChange={(e) => setKgValue(e.target.value)}
-                  placeholder="Valor"
-                  className="rounded border border-[#2D3846] bg-[#0A0E11] px-2.5 py-1.5 text-xs text-[#EAF0F6]"
-                />
-              </div>
-
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => props.onAssertKnowledge(kgSubject, kgPredicate, kgValue)}
-                  className="rounded bg-[#00E5FF] px-3 py-1.5 text-xs font-semibold text-[#0A0E11]"
-                >
-                  Asertar Hecho
-                </button>
-                <button
-                  type="button"
-                  onClick={() => props.onPruneMemory(false)}
-                  className="rounded border border-[#2D3846] px-3 py-1.5 text-xs text-[#93A5B8] hover:text-[#EAF0F6]"
-                >
-                  Purgar Expirados
-                </button>
-                <button
-                  type="button"
-                  onClick={() => props.onPruneMemory(true)}
-                  className="rounded border border-[#FF3D3D]/50 px-3 py-1.5 text-xs text-[#FF3D3D]"
-                >
-                  Limpiar Memoria
-                </button>
-              </div>
-            </TacticalPanel>
-
             <TacticalPanel accent="cyan">
-              <h2 className="font-display text-base font-bold text-[#00E5FF]">
-                06. Exportación de Artefactos y Puente Cloud
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-base font-bold text-[#00E5FF]">
+                  05. Artefactos Cloud y Puente API (/api/warcore)
+                </h2>
+                <button
+                  type="button"
+                  onClick={props.onRefreshCloudArtifacts}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#2D3846] px-2.5 py-1 text-xs text-[#EAF0F6] hover:bg-[#222B36]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Recargar Artefactos
+                </button>
+              </div>
+
+              <div className="mt-2 grid gap-1.5 rounded border border-[#2D3846] bg-[#0A0E11] p-2.5 text-[11px] font-mono-tabular text-[#93A5B8]">
+                <div>GET  /api/warcore/health    · CORS: *</div>
+                <div>GET  /api/warcore/artifacts · Total: {props.exportedArtifacts.length}</div>
+                <div>POST /api/warcore/artifacts · Registro Cloud</div>
+                <div>POST /api/warcore/infer     · Inferencia Cloud</div>
+              </div>
+
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <select
                   value={exportFormat}
@@ -967,7 +916,7 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
                   className="inline-flex items-center gap-1.5 rounded bg-[#FFB300] px-3 py-1.5 text-xs font-semibold text-[#0A0E11]"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Exportar Artefacto
+                  Publicar y Exportar
                 </button>
                 <button
                   type="button"
@@ -986,7 +935,7 @@ export function NeuralFoundryScreen(props: NeuralFoundryScreenProps) {
 
               {props.exportedArtifacts.length > 0 && (
                 <div className="mt-3 space-y-2">
-                  {props.exportedArtifacts.slice(0, 3).map((art) => (
+                  {props.exportedArtifacts.slice(0, 5).map((art) => (
                     <div
                       key={art.artifactId}
                       className="flex items-center justify-between gap-2 rounded border border-[#2D3846] bg-[#12171D] px-3 py-2 text-xs font-mono-tabular"

@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-obsidian: #0A0E11;
+  --color-armor: #12171D;
+  --color-tactical: #1A212A;
+  --color-bunker: #222B36;
+  --color-divider: #2D3846;
+
+  --color-amber-cmd: #FFB300;
+  --color-amber-dim: #4D3600;
+  --color-amber-glow: #FFD54F;
+
+  --color-hud-cyan: #00E5FF;
+  --color-hud-cyan-dim: #003B45;
+
+  --color-radar-emerald: #00E676;
+  --color-radar-emerald-dim: #003D20;
+
+  --color-crimson-alert: #FF3D3D;
+  --color-crimson-dim: #4A1010;
+
+  --color-text-primary: #EAF0F6;
+  --color-text-secondary: #93A5B8;
+  --color-text-muted: #5D6F82;
+
+  --font-display: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0A0E11;
+    color: #EAF0F6;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle tactical scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0E11;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2D3846;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3E4D60;
+}

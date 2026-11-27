@@ -1,0 +1,6 @@
+{
+  "name": "WarCore AI",
+  "description": "Tactical WarCore AI command interface with multi-model routing (Gemini, custom endpoints, automatic fallback), unified Constitution enforcement, and agent deployment fields.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
